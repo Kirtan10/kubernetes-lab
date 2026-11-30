@@ -1,0 +1,16 @@
+# Local test before deploying: docker compose up --build
+# then open http://localhost:8080
+services:
+  backend:
+    build: ./backend
+    environment:
+      POD_NAME: local-backend
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_HOST: backend
+      BACKEND_PORT: "8080"
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend

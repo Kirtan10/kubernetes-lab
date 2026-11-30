@@ -1,0 +1,43 @@
+# Rendered at container start by the nginx image's envsubst step.
+# Only environment variables that are actually set (BACKEND_HOST and
+# BACKEND_PORT) are substituted; nginx's own lowercase variables such as
+# host and uri are left alone.
+
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Probe target for this frontend pod
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Which frontend pod served this page ($hostname is the pod name)
+    location = /frontend-info {
+        default_type application/json;
+        add_header Cache-Control "no-store";
+        return 200 '{"pod":"$hostname"}';
+    }
+
+    # Service discovery: the browser calls /api/... on this same origin,
+    # and nginx forwards it to the backend Service by its cluster DNS name.
+    # The trailing slash strips the /api prefix (/api/predict -> /predict).
+    location /api/ {
+        proxy_pass http://${BACKEND_HOST}:${BACKEND_PORT}/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 10s;
+        add_header Cache-Control "no-store";
+    }
+}

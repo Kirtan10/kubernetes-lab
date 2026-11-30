@@ -1,0 +1,16 @@
+# ClusterIP: reachable only inside the cluster, at
+# backend-app-service.mlops.svc.cluster.local. The frontend's nginx
+# proxies to it, so the backend never gets a public IP.
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: mlops
+  name: backend-app-service
+spec:
+  type: ClusterIP
+  selector:
+    app: backend-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

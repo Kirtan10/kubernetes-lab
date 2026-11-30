@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wine cultivar classifier on Kubernetes</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #F2F0F5;
+      --surface: #FFFFFF;
+      --ink: #231A24;
+      --muted: #6E6470;
+      --line: #DAD4DE;
+      --line-strong: #B9AFBF;
+      --accent: #6E1F3B;
+      --accent-ink: #FFFFFF;
+      --c0: #6E1F3B;
+      --c1: #C9707F;
+      --c2: #B8902A;
+      --ok: #2F6B4F;
+      --bad: #A3342B;
+      --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --bg: #1A1419;
+        --surface: #241C23;
+        --ink: #EFE8EE;
+        --muted: #A99FA8;
+        --line: #3A2F38;
+        --line-strong: #5A4C57;
+        --accent: #C2577A;
+        --accent-ink: #1A1419;
+        --c0: #C2577A;
+        --c1: #E39AA6;
+        --c2: #D9B44F;
+        --ok: #6FBF95;
+        --bad: #E5786D;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.5;
+    }
+    .page { max-width: 1120px; margin: 0 auto; padding: 48px 24px 64px; }
+
+    h1, h2 { font-family: var(--serif); font-weight: 600; line-height: 1.15; margin: 0; }
+    h1 { font-size: clamp(2rem, 4.5vw, 3rem); letter-spacing: -0.01em; max-width: 18ch; }
+    h2 { font-size: 1.5rem; }
+    p { margin: 0; }
+    .lede { margin-top: 12px; max-width: 62ch; color: var(--muted); font-size: 1.0625rem; }
+
+    .status { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 0.9375rem; color: var(--muted); }
+    .status strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .banner {
+      margin-top: 24px; padding: 14px 16px; border-left: 4px solid var(--bad);
+      background: var(--surface); color: var(--ink); border-radius: 4px;
+    }
+    .banner[hidden] { display: none; }
+
+    .workbench {
+      margin-top: 40px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .hint { color: var(--muted); font-size: 0.9375rem; }
+
+    .samples { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      font: inherit; font-size: 0.9375rem; color: var(--ink);
+      background: transparent; border: 1px solid var(--line-strong); border-radius: 999px;
+      padding: 6px 14px; cursor: pointer;
+    }
+    .chip:hover { border-color: var(--ink); }
+    .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+    .fields { margin-top: 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+    .field label { display: flex; justify-content: space-between; gap: 8px; font-size: 0.875rem; font-weight: 600; }
+    .field .range { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .field input {
+      margin-top: 4px; width: 100%; font: inherit; font-variant-numeric: tabular-nums;
+      color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+    }
+    .field input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+
+    .actions { margin-top: 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .btn {
+      font: inherit; font-weight: 600; color: var(--accent-ink); background: var(--accent);
+      border: none; border-radius: 6px; padding: 11px 20px; cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.08); }
+    .btn:disabled { opacity: 0.55; cursor: progress; }
+    .btn-quiet { color: var(--ink); background: transparent; border: 1px solid var(--line-strong); }
+
+    button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+    /* Result */
+    .result { position: sticky; top: 24px; min-height: 360px; }
+    .empty { color: var(--muted); margin-top: 12px; }
+    .verdict { margin-top: 18px; }
+    .verdict .name { font-family: var(--serif); font-size: 2.5rem; font-weight: 600; line-height: 1.05; }
+    .verdict .conf { margin-top: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .truth { margin-top: 10px; font-size: 0.9375rem; font-weight: 600; }
+    .truth.match { color: var(--ok); }
+    .truth.miss { color: var(--bad); }
+
+    .stack { margin-top: 20px; display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--line); }
+    .stack span { display: block; height: 100%; transition: width 0.4s ease; }
+    .legend { margin-top: 10px; display: grid; gap: 4px; font-size: 0.9375rem; }
+    .legend div { display: flex; align-items: center; gap: 8px; }
+    .legend .pct { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+
+    .served { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; font-size: 0.9375rem; }
+    .served dt { color: var(--muted); }
+    .served dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+    /* Load balancing */
+    .lb { margin-top: 24px; }
+    .lb .intro { margin-top: 8px; max-width: 70ch; color: var(--muted); }
+    .cellar { margin-top: 28px; display: flex; flex-wrap: wrap; gap: 32px 40px; align-items: flex-end; min-height: 190px; }
+    .cellar .empty { align-self: center; }
+    .glass { display: flex; flex-direction: column; align-items: center; width: 96px; text-align: center; }
+    .bowl {
+      position: relative; width: 72px; height: 96px; overflow: hidden;
+      border: 2px solid var(--line-strong); border-top: none;
+      border-radius: 4px 4px 36px 36px / 4px 4px 44px 44px;
+      background: var(--bg);
+    }
+    .wine { position: absolute; left: 0; right: 0; bottom: 0; height: 0; transition: height 0.35s ease; }
+    .stem { width: 4px; height: 26px; background: var(--line-strong); }
+    .foot { width: 44px; height: 4px; border-radius: 2px; background: var(--line-strong); }
+    .glass .count { margin-top: 10px; font-family: var(--serif); font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .glass .pod { font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
+    .sequence { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .sequence span { width: 14px; height: 14px; border-radius: 3px; }
+    .lb-summary { margin-top: 12px; font-size: 0.9375rem; }
+
+    /* Feature importance */
+    .weights { margin-top: 24px; }
+    .bars { margin-top: 16px; display: grid; gap: 8px; }
+    .bar-row { display: grid; grid-template-columns: 180px 1fr 52px; align-items: center; gap: 12px; font-size: 0.9375rem; }
+    .bar-track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .bar-row .pct { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    footer { margin-top: 40px; color: var(--muted); font-size: 0.875rem; }
+
+    @media (max-width: 860px) {
+      .page { padding-top: 32px; }
+      .workbench { grid-template-columns: 1fr; }
+      .result { position: static; min-height: 0; }
+    }
+    @media (max-width: 520px) {
+      .fields { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: 120px 1fr 44px; }
+      .panel { padding: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .stack span, .wine { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <h1>Which cultivar made this wine?</h1>
+      <p class="lede">
+        Enter a wine's chemical analysis and a model running on Kubernetes predicts which of three
+        grape cultivars it came from. Every answer shows the backend pod that computed it.
+      </p>
+      <div class="status">
+        <span>Page served by frontend pod <strong id="frontendPod">…</strong></span>
+        <span id="modelStatus">Connecting to the backend…</span>
+      </div>
+      <div class="banner" id="banner" role="alert" hidden></div>
+    </header>
+
+    <div class="workbench">
+      <section class="panel" aria-labelledby="analysisTitle">
+        <div class="panel-head">
+          <h2 id="analysisTitle">Chemical analysis</h2>
+          <span class="hint">Load a held-out sample or type your own values.</span>
+        </div>
+        <div class="samples" id="sampleButtons"></div>
+        <form id="analysisForm" novalidate>
+          <div class="fields" id="fields"></div>
+          <div class="actions">
+            <button class="btn" type="submit" id="classifyBtn" disabled>Classify wine</button>
+            <span class="hint" id="formHint"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel result" aria-labelledby="resultTitle" aria-live="polite">
+        <h2 id="resultTitle">Prediction</h2>
+        <div id="resultBody">
+          <p class="empty">Load a sample or fill in all values, then choose Classify wine.</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel lb" aria-labelledby="lbTitle">
+      <div class="panel-head">
+        <h2 id="lbTitle">Load balancing across backend pods</h2>
+        <button class="btn btn-quiet" type="button" id="lbBtn">Send 30 requests</button>
+      </div>
+      <p class="intro">
+        The browser only talks to this frontend. nginx forwards each request to the
+        <code>backend-app-service</code> Service, and Kubernetes picks a backend pod for it.
+        Each glass fills with the requests one pod answered.
+      </p>
+      <div class="cellar" id="cellar">
+        <p class="empty">No requests sent yet.</p>
+      </div>
+      <div class="sequence" id="sequence" aria-hidden="true"></div>
+      <p class="lb-summary" id="lbSummary"></p>
+    </section>
+
+    <section class="panel weights" aria-labelledby="weightsTitle">
+      <h2 id="weightsTitle">What the model weighs most</h2>
+      <p class="hint" id="weightsHint" style="margin-top:8px"></p>
+      <div class="bars" id="bars"></div>
+    </section>
+
+    <footer>
+      Based on Lab 5 (Configuring Networking) of the MLOps course labs by Ramin Mohammadi.
+    </footer>
+  </main>
+
+  <script>
+    const API = "/api";
+    const CULTIVAR_COLORS = ["var(--c0)", "var(--c1)", "var(--c2)"];
+    const POD_COLORS = ["var(--c0)", "var(--c2)", "var(--c1)", "#7B5EA7", "#4F7A7A", "#9C7A54"];
+
+    const state = { info: null, sample: null, sampleTouched: false };
+    const $ = (id) => document.getElementById(id);
+
+    function showError(message) {
+      const banner = $("banner");
+      banner.textContent = message;
+      banner.hidden = false;
+    }
+    function clearError() { $("banner").hidden = true; }
+
+    async function getJSON(path, options) {
+      const response = await fetch(path, options);
+      if (!response.ok) {
+        let detail = "";
+        try { detail = JSON.stringify((await response.json()).detail); } catch (_) {}
+        throw new Error(`${path} returned HTTP ${response.status} ${detail}`);
+      }
+      return response.json();
+    }
+
+    function shortPod(name) {
+      const parts = String(name).split("-");
+      return parts.length > 2 ? parts.slice(-2).join("-") : name;
+    }
+
+    function pct(x) { return `${(x * 100).toFixed(1)}%`; }
+
+    function escapeHTML(value) {
+      return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function buildForm(info) {
+      const sampleButtons = $("sampleButtons");
+      sampleButtons.innerHTML = "";
+      info.classes.forEach((name, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        btn.innerHTML = `<span class="swatch" style="background:${CULTIVAR_COLORS[i]}"></span>${escapeHTML(name)} sample`;
+        btn.addEventListener("click", () => loadSample(i));
+        sampleButtons.appendChild(btn);
+      });
+      const random = document.createElement("button");
+      random.type = "button";
+      random.className = "chip";
+      random.textContent = "Random sample";
+      random.addEventListener("click", () => loadSample(null));
+      sampleButtons.appendChild(random);
+
+      const fields = $("fields");
+      fields.innerHTML = "";
+      info.features.forEach((f, i) => {
+        const wrap = document.createElement("div");
+        wrap.className = "field";
+        wrap.innerHTML = `
+          <label for="f${i}">${escapeHTML(f.label)} <span class="range">${f.min}–${f.max}</span></label>
+          <input id="f${i}" type="number" step="any" inputmode="decimal" required>`;
+        wrap.querySelector("input").addEventListener("input", () => { state.sampleTouched = true; });
+        fields.appendChild(wrap);
+      });
+      $("classifyBtn").disabled = false;
+    }
+
+    function buildWeights(info) {
+      const sorted = [...info.features].sort((a, b) => b.importance - a.importance);
+      const max = sorted[0].importance;
+      $("weightsHint").textContent =
+        `Feature importances from the random forest, trained on ${info.n_train} wines and tested on ${info.n_test} it never saw.`;
+      $("bars").innerHTML = sorted.map((f) => `
+        <div class="bar-row">
+          <span>${escapeHTML(f.label)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${(f.importance / max) * 100}%"></div></div>
+          <span class="pct">${pct(f.importance)}</span>
+        </div>`).join("");
+    }
+
+    async function loadSample(cultivar) {
+      clearError();
+      try {
+        const query = cultivar === null ? "" : `?cultivar=${cultivar}`;
+        const sample = await getJSON(`${API}/sample${query}`);
+        sample.features.forEach((v, i) => { $(`f${i}`).value = v; });
+        state.sample = sample;
+        state.sampleTouched = false;
+        $("formHint").textContent = `Loaded a held-out ${sample.cultivar} wine.`;
+      } catch (err) {
+        showError(`Couldn't load a sample: ${err.message}`);
+      }
+    }
+
+    function readFeatures() {
+      const values = state.info.features.map((_, i) => $(`f${i}`).value.trim());
+      const missing = values.findIndex((v) => v === "" || !Number.isFinite(Number(v)));
+      if (missing !== -1) {
+        $(`f${missing}`).focus();
+        throw new Error(`Enter a number for ${state.info.features[missing].label}.`);
+      }
+      return values.map(Number);
+    }
+
+    function renderResult(res) {
+      const classes = state.info.classes;
+      const stack = classes.map((name, i) =>
+        `<span style="width:${res.probabilities[name] * 100}%;background:${CULTIVAR_COLORS[i]}" title="${escapeHTML(name)}"></span>`).join("");
+      const legend = classes.map((name, i) => `
+        <div><span class="swatch" style="background:${CULTIVAR_COLORS[i]}"></span>${escapeHTML(name)}
+        <span class="pct">${pct(res.probabilities[name])}</span></div>`).join("");
+
+      let truth = "";
+      if (state.sample && !state.sampleTouched) {
+        const match = state.sample.label === res.class_id;
+        truth = `<p class="truth ${match ? "match" : "miss"}">
+          ${match ? "Matches" : "Doesn't match"} the sample's actual cultivar (${escapeHTML(state.sample.cultivar)})</p>`;
+      }
+
+      const s = res.served_by;
+      $("resultBody").innerHTML = `
+        <div class="verdict">
+          <div class="name" style="color:${CULTIVAR_COLORS[res.class_id]}">${escapeHTML(res.cultivar)}</div>
+          <p class="conf">${pct(res.confidence)} confidence</p>
+          ${truth}
+        </div>
+        <div class="stack" role="img" aria-label="Class probabilities">${stack}</div>
+        <div class="legend">${legend}</div>
+        <dl class="served">
+          <dt>Backend pod</dt><dd>${escapeHTML(s.pod)}</dd>
+          <dt>Pod IP</dt><dd>${escapeHTML(s.pod_ip)}</dd>
+          <dt>Node</dt><dd>${escapeHTML(s.node)}</dd>
+          <dt>Model time</dt><dd>${res.latency_ms} ms</dd>
+        </dl>`;
+    }
+
+    async function classify(event) {
+      event.preventDefault();
+      clearError();
+      let features;
+      try { features = readFeatures(); }
+      catch (err) { $("formHint").textContent = err.message; return; }
+
+      const btn = $("classifyBtn");
+      btn.disabled = true;
+      $("formHint").textContent = "Classifying…";
+      try {
+        const res = await getJSON(`${API}/predict`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ features }),
+        });
+        renderResult(res);
+        $("formHint").textContent = "";
+      } catch (err) {
+        $("formHint").textContent = "";
+        showError(`Classification failed: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderCellar(counts, order, total) {
+      const pods = Object.keys(counts);
+      const max = Math.max(...pods.map((pod) => counts[pod].n), 1);
+      $("cellar").innerHTML = pods.map((pod) => {
+        const { n, color, ip } = counts[pod];
+        return `
+          <div class="glass" title="${escapeHTML(pod)} (${escapeHTML(ip)})">
+            <div class="bowl"><div class="wine" style="height:${(n / max) * 100}%;background:${color}"></div></div>
+            <div class="stem"></div><div class="foot"></div>
+            <div class="count">${n}</div>
+            <div class="pod">${escapeHTML(shortPod(pod))}</div>
+          </div>`;
+      }).join("");
+      $("sequence").innerHTML = order.map((pod) => `<span style="background:${counts[pod].color}"></span>`).join("");
+      const done = order.length;
+      $("lbSummary").textContent = done < total
+        ? `${done} of ${total} requests answered…`
+        : `${total} requests were answered by ${pods.length} ${pods.length === 1 ? "pod" : "different pods"}. Each square above is one request, in order.`;
+    }
+
+    async function runLoadTest() {
+      clearError();
+      const total = 30;
+      const btn = $("lbBtn");
+      btn.disabled = true;
+      const counts = {};
+      const order = [];
+      try {
+        for (let i = 0; i < total; i++) {
+          const res = await getJSON(`${API}/whoami?n=${Date.now()}-${i}`, { cache: "no-store" });
+          if (!counts[res.pod]) {
+            counts[res.pod] = { n: 0, ip: res.pod_ip, color: POD_COLORS[Object.keys(counts).length % POD_COLORS.length] };
+          }
+          counts[res.pod].n += 1;
+          order.push(res.pod);
+          renderCellar(counts, order, total);
+        }
+      } catch (err) {
+        showError(`Load test stopped: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send 30 more requests";
+      }
+    }
+
+    async function init() {
+      fetch("/frontend-info", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => { $("frontendPod").textContent = d.pod; })
+        .catch(() => { $("frontendPod").textContent = "unknown"; });
+
+      try {
+        const info = await getJSON(`${API}/info`);
+        state.info = info;
+        $("modelStatus").innerHTML =
+          `Backend model: <strong>${escapeHTML(info.model)}</strong>, <strong>${pct(info.test_accuracy)}</strong> accuracy on held-out wines`;
+        buildForm(info);
+        buildWeights(info);
+      } catch (err) {
+        $("modelStatus").textContent = "Backend unavailable";
+        showError(
+          "Can't reach the backend through /api. Check that backend-app-service exists in the mlops namespace " +
+          "and its pods are Ready (kubectl get pods,svc -n mlops). Details: " + err.message
+        );
+      }
+    }
+
+    $("analysisForm").addEventListener("submit", classify);
+    $("lbBtn").addEventListener("click", runLoadTest);
+    init();
+  </script>
+</body>
+</html>

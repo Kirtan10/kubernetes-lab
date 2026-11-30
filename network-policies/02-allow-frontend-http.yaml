@@ -1,0 +1,17 @@
+# Allow anyone (the internet, via the load balancer) to reach the
+# frontend pods on port 80.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-http
+  namespace: mlops
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend-app
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 80

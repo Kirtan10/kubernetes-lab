@@ -1,0 +1,11 @@
+# Block all incoming traffic to every pod in the mlops namespace.
+# The policies below then allow only what the app needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: mlops
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress

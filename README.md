@@ -1,96 +1,267 @@
-## Important Deployment Terms
+# Kubernetes Networking Lab: Wine Cultivar Classifier on GKE
 
-Understanding key Kubernetes terms can help you better manage and troubleshoot your deployments. Here are some important terms related to deploying applications in Kubernetes:
+A modified version of **Lab 5: Configuring Networking** from the
+[raminmohammadi/MLOps](https://github.com/raminmohammadi/MLOps) course labs
+(`Labs/GCP_Labs/Kubernetes/Kubernetes_Labs/Lab 5-Configuring Networking`).
 
-### Containers
+The original lab deploys a "sum calculator" frontend and backend to cover
+cluster networking, service discovery, load balancing and network policies.
+This version keeps those four topics but deploys a machine learning app: a
+random forest that predicts a wine's grape cultivar from its chemical analysis,
+with a dashboard that shows which backend pod answered each request.
 
-In software engineering, a container is an executable unit of software that packages and runs an entire application, or portions of it, within itself.
+## What I changed
 
-Containers comprise not only the application’s binary files, but also libraries, runtimes, configuration files, and any other dependencies that the application requires to run optimally. Talk about self-sufficiency.
+| Area | Original lab | This version |
+| --- | --- | --- |
+| Backend app | FastAPI `/add` endpoint that sums two numbers | FastAPI ML service: random forest trained on the UCI Wine dataset, with `/predict`, `/info`, `/sample`, `/whoami` and `/health` endpoints |
+| Model training | None | `train.py` runs during `docker build`, so the trained model is baked into the image and every replica serves the same model |
+| Frontend | Static page with two number inputs | Dashboard: 13-feature input form, sample loader, class probabilities, feature importances and a live load-balancing visualization |
+| Service discovery | Browser calls the backend's hard-coded external IP (index.html had to be edited and rebuilt after every deploy) | nginx reverse-proxies `/api/*` to the backend Service by its cluster DNS name, configured with environment variables in `deployment.yaml` |
+| Backend exposure | Backend Service was `type: LoadBalancer` (public IP) | Backend Service is `type: ClusterIP`; only the frontend is public |
+| Load balancing | Not observable | Downward API injects pod name, pod IP and node into each backend pod; the dashboard sends 30 requests and shows how they spread across replicas |
+| Network policies | One example policy whose labels (`app: backend`), namespace (`default`) and port (`80`) didn't match the deployed app, and which would have blocked the browser's direct calls | Default-deny ingress for the namespace, plus two allow rules that match the real labels and container port. Works because all backend traffic now comes from frontend pods |
+| Health checks | None | Startup, readiness and liveness probes on both deployments |
+| Images | `python:3.10`, root user, `.dockerignore` misnamed with a leading space | `python:3.11-slim`, non-root user, pinned dependencies, working `.dockerignore` |
+| Local testing | None | `docker-compose.yml` runs the full stack locally |
 
-![Containers](assets/containers-vs-virtual-machine-architectures.png)
+## Architecture
 
-This design enables a container to be an entire application runtime environment unto itself.
+```mermaid
+flowchart LR
+    U[Browser] -->|HTTP :80| LB[frontend-app-service<br/>LoadBalancer]
+    subgraph mlops namespace
+        LB --> F1[frontend pod<br/>nginx]
+        LB --> F2[frontend pod<br/>nginx]
+        F1 -->|/api/* proxied by DNS name| S[backend-app-service<br/>ClusterIP]
+        F2 --> S
+        S --> B1[backend pod<br/>FastAPI + model]
+        S --> B2[backend pod]
+        S --> B3[backend pod]
+    end
+```
 
-As a result, a container isolates the application it hosts from the external environment it runs on. This enables applications running in containers to be built in one environment and deployed in different environments without compatibility problems.
+The browser only ever talks to the frontend. nginx forwards `/api/...`
+requests to `backend-app-service.mlops.svc.cluster.local`, and kube-proxy
+spreads them across the three backend pods.
 
-Also, because containers share resources and do not host their own operating system, they are leaner than virtual machines (VMs). This makes deploying containerized applications much quicker and more efficient than on contemporary virtual machines.
+## Repository structure
 
-### What Is A Containerized Application?
-In cloud computing, a containerized application refers to an app that has been specially built using cloud-native architecture for running within containers. A container can either host an entire application or small, distributed portions of it (which are known as microservices).
+```
+.
+├── backend/
+│   ├── main.py               # FastAPI app
+│   ├── train.py              # trains the model at image build time
+│   ├── requirements.txt
+│   ├── Dockerfile
+│   └── kubernetes/
+│       ├── namespace.yaml
+│       ├── deployment.yaml   # 3 replicas, Downward API, probes
+│       └── service.yaml      # ClusterIP
+├── frontend/
+│   ├── index.html            # dashboard
+│   ├── default.conf.template # nginx reverse-proxy config
+│   ├── Dockerfile
+│   └── kubernetes/
+│       ├── deployment.yaml   # 2 replicas, backend DNS name via env vars
+│       └── service.yaml      # LoadBalancer
+├── network-policies/
+│   ├── 01-default-deny-ingress.yaml
+│   ├── 02-allow-frontend-http.yaml
+│   └── 03-allow-backend-from-frontend.yaml
+└── docker-compose.yml        # local test
+```
 
-Developing, packaging, and deploying applications in containers is referred to as containerization. Apps that are containerized can run in a variety of environments and devices without causing compatibility problems.
+## Prerequisites
 
-One more thing. Developers can isolate faulty containers and fix them independently before they affect the rest of the application or cause downtime. This is something that is extremely tricky to do with traditional monolithic applications.
+- A GKE cluster with `kubectl` connected to it (see Lab 1 of the course)
+- Docker Desktop and a Docker Hub account
+- Network policy enforcement on the cluster (Autopilot clusters and clusters
+  using Dataplane V2 have it already; see section 4)
 
-### Pod
-A **Pod** is the smallest deployable unit created and managed by Kubernetes. A pod is a group of one or more containers, with shared storage/network, and a specification for how to run the containers. Pods are ephemeral by nature.
+## 0. Build and push the images
 
-- The pod is an additional level of abstraction that provides shared storage (volumes), IP address, communication between containers, and hosts other information about how to run application containers. 
-![Pods](assets/pods.png)
-- Containers that must communicate directly to function are housed in the same pod. These containers are also co-scheduled because they work within a similar context. Also, the shared storage volumes enable pods to last through container restarts because they provide persistent data.
-- Kubernetes also scales or replicates the number of pods up and down to meet changing load/traffic/demand/performance requirements. Similar pods scale together.
-- Another unique feature of Kubernetes is that rather than creating containers directly, it generates pods that already have containers.
-- Also, whenever you create a K8s pod, the platform automatically schedules it to run on a Node. This pod will remain active until the specific process completes, resources to support the pod run out, the pod object is removed, or the host node terminates or fails.
-- Each pod runs inside a Kubernetes node, and each pod can fail over to another, logically similar pod running on a different node in case of failure. And speaking of Kubernetes nodes.
+Replace `yourname` with your Docker Hub username, both in the
+commands below and in the two `deployment.yaml` files.
 
-### Node
-A **Node** is a worker machine in Kubernetes, which may be a VM or a physical machine, depending on the cluster. Each node has the services necessary to run Pods and is managed by the master components.
-![Nods](assets/node.png)
+GKE nodes run on `amd64`, so build for that platform even on an Apple
+Silicon Mac:
 
-Each node also comprises three crucial components:
+```bash
+docker login
 
-**Kubelet** – This is an agent that runs inside each node to ensure pods are running properly, including communications between the Master and nodes.
+docker buildx build --platform linux/amd64 \
+  -t yourname/wine-backend:v1 --push ./backend
 
-**Container runtime** – This is the software that runs containers. It manages individual containers, including retrieving container images from repositories or registries, unpacking them, and running the application.
+docker buildx build --platform linux/amd64 \
+  -t yourname/wine-frontend:v1 --push ./frontend
+```
 
-**Kube-proxy** – This is a network proxy that runs inside each node, managing the networking rules within the node (between its pods) and across the entire Kubernetes cluster.
+**Optional local test:** `docker compose up --build`, then open
+http://localhost:8080.
 
-### Kubernetes Cluster
-Nodes usually work together in groups. A **Kubernetes cluster** contains a set of work machines (nodes). The cluster automatically distributes workload among its nodes, enabling seamless scaling.
+## 1. Cluster networking
 
-**Here’s that symbiotic relationship:**
+Every pod gets its own IP address, and pods can reach each other directly
+across nodes without NAT.
 
-- A cluster consists of several nodes. The node provides the compute power to run the setup. It can be a virtual machine or a physical machine. A single node can run one or more pods.
-- Each pod contains one or more containers. A container hosts the application code and all the dependencies the app requires to run properly.
+```bash
+kubectl apply -f backend/kubernetes/namespace.yaml
+kubectl apply -f backend/kubernetes/deployment.yaml
+kubectl get pods -n mlops -o wide
+```
 
+The `IP` and `NODE` columns show each backend pod's address and which node it
+runs on. Call one pod directly by its IP from a temporary pod:
 
-## Related Tools
+```bash
+kubectl run nettest -n mlops --rm -it --restart=Never --image=busybox:1.36 \
+  -- wget -qO- -T 3 http://<POD_IP>:8080/whoami
+```
 
-| **Tool**       | **Usage**                                                      | **Key Details**                                                                                                                                     |
-|----------------|----------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Kubectl**    | Command-line tool to interact with Kubernetes clusters         | - Core tool for managing Kubernetes.<br>- Used to deploy, inspect, update, and delete resources.<br>- Executes commands like `apply`, `get`, `logs`, `exec`, etc. |
-| **Kubens**     | CLI tool for switching between Kubernetes namespaces           | - Streamlines navigation in multi-namespace environments.<br>- Quickly switches namespaces without needing to set context manually via `kubectl`.  |
-| **Helm**       | Kubernetes package manager for deploying and managing apps     | - Manages complex applications using "charts" (templated YAML files).<br>- Simplifies upgrades, rollbacks, and app dependency management.           |
-| **Terraform**  | Infrastructure as Code (IaC) tool for Kubernetes provisioning  | - Used to create and manage Kubernetes clusters or resources declaratively.<br>- Manages infrastructure dependencies beyond Kubernetes (e.g., cloud VMs, networks). |
-| **KServe**     | Framework for serving machine learning models on Kubernetes    | - Simplifies deployment of ML models as scalable, serverless services.<br>- Supports multi-framework models (e.g., TensorFlow, PyTorch, XGBoost).<br>- Works with custom inference servers. |
+The response includes the pod name, pod IP and node, injected by the
+Downward API.
 
+## 2. Service discovery
 
+Pod IPs change when pods restart, so clients use a Service instead. The
+backend Service is `ClusterIP`, so it has a stable internal address and a DNS
+name but no public IP.
 
-### Kubectl
-**Kubectl** is a command line tool for Kubernetes. It allows you to run commands against Kubernetes clusters to deploy applications, inspect and manage cluster resources, and view logs.
+```bash
+kubectl apply -f backend/kubernetes/service.yaml
+kubectl get svc -n mlops
 
-To read more on how to install kubectl, please refer to [kubectl installation guide](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/)
+# Resolve the Service's DNS name from inside the cluster
+kubectl run dnstest -n mlops --rm -it --restart=Never --image=busybox:1.36 \
+  -- nslookup backend-app-service.mlops.svc.cluster.local
 
+# Call the backend through the Service
+kubectl run nettest -n mlops --rm -it --restart=Never --image=busybox:1.36 \
+  -- wget -qO- -T 3 http://backend-app-service/whoami
+```
 
-### Deployment
-A **Deployment** provides declarative updates for Pods and ReplicaSets. You describe a desired state in a Deployment, and the Deployment Controller changes the actual state to the desired state at a controlled rate. This structure allows you to easily scale and update your application.
+The frontend uses the same DNS name. `frontend/kubernetes/deployment.yaml`
+sets `BACKEND_HOST=backend-app-service.mlops.svc.cluster.local`, and nginx
+proxies `/api/*` there. No IP addresses are hard-coded anywhere.
 
-### ReplicaSet
-A **ReplicaSet** ensures that a specified number of pod replicas are running at any given time. It's mostly used by Deployments to orchestrate pod creation, deletion, and updates.
+Deploy the backend Service before the frontend: nginx looks up the backend's
+name when it starts.
 
-### Service
-A **Service** in Kubernetes is an abstraction which defines a logical set of Pods bound by a policy by which to access them - such as a load balancer. Services allow your applications to receive traffic.
+## 3. Load balancing
 
-### Namespace
-A **Namespace** provides a mechanism for isolating groups of resources within a single cluster. Namespaces are how you divide cluster resources between multiple users and applications.
+Two layers of load balancing are involved:
 
+- **External:** the frontend's `LoadBalancer` Service gets a Google Cloud
+  load balancer with a public IP that spreads traffic across frontend pods.
+- **Internal:** the backend's `ClusterIP` Service spreads requests from nginx
+  across backend pods.
 
-### ConfigMap and Secrets
-**ConfigMaps** and **Secrets** are Kubernetes objects used to store non-confidential and confidential data, respectively. This data can be used by Pods or other system components. ConfigMaps are ideal for storing configuration settings and parameters, while Secrets are used for sensitive information.
+```bash
+kubectl apply -f frontend/kubernetes/deployment.yaml
+kubectl apply -f frontend/kubernetes/service.yaml
+kubectl get svc frontend-app-service -n mlops --watch   # wait for EXTERNAL-IP
+```
 
-### LoadBalancer
-A **LoadBalancer** Service is a type of Service that distributes network traffic to the pods from an external source. It is typically provisioned by an external cloud provider like Google Cloud, AWS, or Microsoft Azure.
+Open `http://<EXTERNAL-IP>` in a browser. Load a sample, classify it, then
+choose **Send 30 requests** to watch requests spread across the backend pods.
 
-### Label and Selector
-**Labels** are key/value pairs attached to objects, such as pods. **Selectors** are how you specify which pods a service or deployment should target. Labels and selectors are integral for managing components across a Kubernetes environment.
+From the terminal:
+
+```bash
+for i in $(seq 1 30); do
+  curl -s http://<EXTERNAL-IP>/api/whoami | grep -o '"pod":"[^"]*"'
+done | sort | uniq -c
+```
+
+Scale the backend and run the test again to see new pods join:
+
+```bash
+kubectl scale deployment backend-app -n mlops --replicas=5
+```
+
+## 4. Network policies
+
+Without policies, any pod in the cluster can call the backend. These three
+policies lock it down so only the frontend can reach the backend.
+
+First, check that your cluster enforces policies (otherwise they're accepted
+but silently ignored):
+
+```bash
+gcloud container clusters describe <CLUSTER_NAME> --location <LOCATION> \
+  --format="value(networkConfig.datapathProvider,networkPolicy.enabled)"
+```
+
+`ADVANCED_DATAPATH` (Dataplane V2) or `True` means policies are enforced. On a
+Standard cluster without either, enable enforcement:
+
+```bash
+gcloud container clusters update <CLUSTER_NAME> --location <LOCATION> \
+  --update-addons=NetworkPolicy=ENABLED
+gcloud container clusters update <CLUSTER_NAME> --location <LOCATION> \
+  --enable-network-policy
+```
+
+**Before** applying the policies, a random pod can reach the backend:
+
+```bash
+kubectl run nettest -n mlops --rm -it --restart=Never --image=busybox:1.36 \
+  -- wget -qO- -T 3 http://backend-app-service/whoami
+```
+
+Apply the policies:
+
+```bash
+kubectl apply -f network-policies/
+kubectl get networkpolicy -n mlops
+```
+
+**After:**
+
+```bash
+# A random pod is now blocked (times out)
+kubectl run nettest -n mlops --rm -it --restart=Never --image=busybox:1.36 \
+  -- wget -qO- -T 3 http://backend-app-service/whoami
+
+# A frontend pod is still allowed
+kubectl exec -n mlops deploy/frontend-app \
+  -- wget -qO- -T 3 http://backend-app-service/whoami
+```
+
+The dashboard keeps working, because all backend traffic comes from frontend
+pods. Note that `03-allow-backend-from-frontend.yaml` allows port `8080`, the
+container port, not the Service port `80`: network policies apply to traffic
+arriving at the pod.
+
+## Cleanup
+
+Deleting the namespace removes everything, including the paid load balancer:
+
+```bash
+kubectl delete namespace mlops
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Pods show `exec format error` or `CrashLoopBackOff` right away | The image was built for `arm64`. Rebuild with `--platform linux/amd64` and push again |
+| Frontend logs show `host not found in upstream` | The backend Service didn't exist when nginx started. Apply `backend/kubernetes/service.yaml`, then `kubectl rollout restart deployment frontend-app -n mlops` |
+| Dashboard says it can't reach the backend | Check `kubectl get pods,svc -n mlops`; backend pods must be `Ready` |
+| Random pod can still reach the backend after applying policies | Network policy enforcement is off; see section 4 |
+
+## About the model
+
+The UCI Wine dataset has 178 wines from three cultivars grown in the same
+region of Italy, each described by 13 chemical measurements. The random
+forest is trained on 75% of the data and tested on the remaining 25%.
+Accuracy on this test set is very high because the classes separate cleanly;
+the point of this lab is the networking around the model rather than the
+model itself.
+
+## Credits
+
+Based on Lab 5 (Configuring Networking) from the MLOps course labs by
+[Ramin Mohammadi](https://github.com/raminmohammadi/MLOps), Northeastern
+University.

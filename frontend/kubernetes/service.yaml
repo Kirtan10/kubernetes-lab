@@ -1,0 +1,14 @@
+# The only public entry point: a Google Cloud external load balancer
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: mlops
+  name: frontend-app-service
+spec:
+  type: LoadBalancer
+  selector:
+    app: frontend-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
