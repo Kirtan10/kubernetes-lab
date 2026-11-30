@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: backend-app-container
-          image: yourname/wine-backend:v1
+          image: kirtan101/wine-backend:v1
           imagePullPolicy: Always
           ports:
             - name: http

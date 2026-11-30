@@ -81,7 +81,7 @@ spreads them across the three backend pods.
 
 ## 0. Build and push the images
 
-Replace `yourname` with your Docker Hub username, both in the
+Replace `kirtan101` with your Docker Hub username, both in the
 commands below and in the two `deployment.yaml` files.
 
 GKE nodes run on `amd64`, so build for that platform even on an Apple
@@ -91,10 +91,10 @@ Silicon Mac:
 docker login
 
 docker buildx build --platform linux/amd64 \
-  -t yourname/wine-backend:v1 --push ./backend
+  -t kirtan101/wine-backend:v1 --push ./backend
 
 docker buildx build --platform linux/amd64 \
-  -t yourname/wine-frontend:v1 --push ./frontend
+  -t kirtan101/wine-frontend:v1 --push ./frontend
 ```
 
 **Optional local test:** `docker compose up --build`, then open
