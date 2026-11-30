@@ -24,6 +24,7 @@ with a dashboard that shows which backend pod answered each request.
 | Health checks | None | Startup, readiness and liveness probes on both deployments |
 | Images | `python:3.10`, root user, `.dockerignore` misnamed with a leading space | `python:3.11-slim`, non-root user, pinned dependencies, working `.dockerignore` |
 | Local testing | None | `docker-compose.yml` runs the full stack locally |
+| Setup docs | Assumed a cluster from an earlier lab and a prebuilt image | Step-by-step GKE Autopilot setup, notes on building `amd64` images from an Apple Silicon Mac, and cleanup commands |
 
 ## Architecture
 
@@ -74,15 +75,54 @@ spreads them across the three backend pods.
 
 ## Prerequisites
 
-- A GKE cluster with `kubectl` connected to it (see Lab 1 of the course)
-- Docker Desktop and a Docker Hub account
-- Network policy enforcement on the cluster (Autopilot clusters and clusters
-  using Dataplane V2 have it already; see section 4)
+- A Google Cloud account with a billing account (course education credits or
+  the free trial both work)
+- The [gcloud CLI](https://cloud.google.com/sdk/docs/install) and `kubectl`
+- Docker Desktop and a Docker Hub account (only needed to rebuild the images)
 
-## 0. Build and push the images
+## Setup A: Create the GKE cluster
 
-Replace `kirtan101` with your Docker Hub username, both in the
-commands below and in the two `deployment.yaml` files.
+Set a few variables first so the commands below can be copied as-is. The
+project ID must be unique across Google Cloud; add a number if it's taken.
+
+```bash
+export PROJECT_ID=kirtan-mlops-lab5
+export REGION=us-east1
+export CLUSTER=mlops-lab5
+```
+
+Create a project and link it to your billing account (find the account ID
+with `gcloud billing accounts list`):
+
+```bash
+gcloud projects create $PROJECT_ID --name="MLOps Lab 5"
+gcloud billing projects link $PROJECT_ID --billing-account=<BILLING_ACCOUNT_ID>
+gcloud config set project $PROJECT_ID
+```
+
+Enable the Kubernetes Engine API and create an Autopilot cluster. Autopilot
+manages the nodes for you and enforces network policies out of the box
+(Dataplane V2), which section 4 relies on. Creation takes 5–10 minutes.
+
+```bash
+gcloud services enable container.googleapis.com
+gcloud container clusters create-auto $CLUSTER --location $REGION
+```
+
+Connect `kubectl` to the cluster:
+
+```bash
+gcloud components install gke-gcloud-auth-plugin
+gcloud container clusters get-credentials $CLUSTER --location $REGION
+kubectl config current-context   # should print gke_<project>_<region>_<cluster>
+```
+
+## Setup B: Build and push the images (optional)
+
+The images used by the manifests are already published on Docker Hub as
+`kirtan101/wine-backend:v1` and `kirtan101/wine-frontend:v1`, so you can skip
+this step unless you change the code. To publish your own, replace `kirtan101`
+with your Docker Hub username here and in both `deployment.yaml` files.
 
 GKE nodes run on `amd64`, so build for that platform even on an Apple
 Silicon Mac:
@@ -97,6 +137,14 @@ docker buildx build --platform linux/amd64 \
   -t kirtan101/wine-frontend:v1 --push ./frontend
 ```
 
+Check that both images were pushed for the right platform (look for
+`Platform: linux/amd64`):
+
+```bash
+docker buildx imagetools inspect kirtan101/wine-backend:v1
+docker buildx imagetools inspect kirtan101/wine-frontend:v1
+```
+
 **Optional local test:** `docker compose up --build`, then open
 http://localhost:8080.
 
@@ -108,8 +156,11 @@ across nodes without NAT.
 ```bash
 kubectl apply -f backend/kubernetes/namespace.yaml
 kubectl apply -f backend/kubernetes/deployment.yaml
+kubectl get pods -n mlops -w        # wait for 3/3 pods to be 1/1 Running, then Ctrl+C
 kubectl get pods -n mlops -o wide
 ```
+
+On Autopilot the first pods can take a few minutes while GKE adds nodes.
 
 The `IP` and `NODE` columns show each backend pod's address and which node it
 runs on. Call one pod directly by its IP from a temporary pod:
@@ -189,17 +240,18 @@ First, check that your cluster enforces policies (otherwise they're accepted
 but silently ignored):
 
 ```bash
-gcloud container clusters describe <CLUSTER_NAME> --location <LOCATION> \
+gcloud container clusters describe $CLUSTER --location $REGION \
   --format="value(networkConfig.datapathProvider,networkPolicy.enabled)"
 ```
 
-`ADVANCED_DATAPATH` (Dataplane V2) or `True` means policies are enforced. On a
-Standard cluster without either, enable enforcement:
+`ADVANCED_DATAPATH` (Dataplane V2) or `True` means policies are enforced. The
+Autopilot cluster from Setup A uses Dataplane V2, so it's already on. If you
+use a Standard cluster without either, enable enforcement:
 
 ```bash
-gcloud container clusters update <CLUSTER_NAME> --location <LOCATION> \
+gcloud container clusters update $CLUSTER --location $REGION \
   --update-addons=NetworkPolicy=ENABLED
-gcloud container clusters update <CLUSTER_NAME> --location <LOCATION> \
+gcloud container clusters update $CLUSTER --location $REGION \
   --enable-network-policy
 ```
 
@@ -236,10 +288,25 @@ arriving at the pod.
 
 ## Cleanup
 
-Deleting the namespace removes everything, including the paid load balancer:
+The cluster and load balancer cost money for every hour they run, so remove
+them when you're done.
+
+Delete the app (this also removes the load balancer):
 
 ```bash
 kubectl delete namespace mlops
+```
+
+Delete the cluster:
+
+```bash
+gcloud container clusters delete $CLUSTER --location $REGION
+```
+
+Or delete the whole project, which removes everything in it:
+
+```bash
+gcloud projects delete $PROJECT_ID
 ```
 
 ## Troubleshooting
@@ -250,6 +317,9 @@ kubectl delete namespace mlops
 | Frontend logs show `host not found in upstream` | The backend Service didn't exist when nginx started. Apply `backend/kubernetes/service.yaml`, then `kubectl rollout restart deployment frontend-app -n mlops` |
 | Dashboard says it can't reach the backend | Check `kubectl get pods,svc -n mlops`; backend pods must be `Ready` |
 | Random pod can still reach the backend after applying policies | Network policy enforcement is off; see section 4 |
+| `Kubernetes Engine API has not been used in project ...` | Run `gcloud services enable container.googleapis.com` for the project in `gcloud config get-value project` |
+| `kubectl` says `current-context is not set` or can't connect | Run the `get-credentials` command from Setup A |
+| Pods stay `Pending` for a few minutes | Normal on Autopilot while GKE adds nodes; check `kubectl describe pod <name> -n mlops` if it lasts over 10 minutes |
 
 ## About the model
 
